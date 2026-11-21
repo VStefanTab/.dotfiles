@@ -4,6 +4,9 @@ vim.g.mapleader = " "
 -- source init.lua without restarting nvim
 -- :luafile % (NOTE: Maybe add a shortcut)
 
+-- diagnostic
+-- <Esc>f
+
 -- LSP keybinds
 -- gd - go to definition
 -- gD - go to Declaration
@@ -12,14 +15,24 @@ vim.g.mapleader = " "
 -- gri - go to implementation
 -- gra - code actions
 
--- gc - Comment line
+-- gc - Comment lines
+-- gcc - Comment only current line
 
 -- Change word everywhere locally
 -- :%s/search_word/replace_word/g
 -- :%s/search_word/replace_word/gc -> this is for confirmation
 
+-- Select the whole file
+vim.keymap.set("n", "<C-a>", "<cmd>keepjumps normal! ggVG<CR>", {desc = "Select all"})
+
 -- Terminal Open
 vim.keymap.set("n", "TT", "<cmd>terminal<CR>", { desc = "Open terminal" })
+
+-- cd in current file direction
+vim.keymap.set("n", "<Leader>cd", function()
+    vim.cmd("lcd %:p:h")
+    print(vim.fn.getcwd())
+end, { desc = "lcd to current file's directory" })
 
 -- Terminal Open In Horizontal Split
 vim.keymap.set("n", "T|", "<cmd>split | terminal<CR>", { desc = "Open terminal in Horizontal Split" })
@@ -101,31 +114,29 @@ vim.keymap.set("n", "<Leader>=", "<C-w>=", { noremap = true, silent = true }) --
 -- TODO: Meke left and right work only for vertical and down up only for
 -- vertical. Also make the amount work.
 local function resize_window(direction, count)
-    local resize_amount = 6
-    local amount = count * resize_amount
+    local amount = count * 6
+    local horizontal = direction == "left" or direction == "right"
+    local cur = vim.fn.winnr()
 
-    local win = vim.api.nvim_get_current_win()
-    local pos = vim.api.nvim_win_get_position(win)
+    -- winnr("l") etc. returns the current window if there is no neighbor
+    local has_after = vim.fn.winnr(horizontal and "l" or "j") ~= cur
+    local has_before = vim.fn.winnr(horizontal and "h" or "k") ~= cur
 
-    if direction == "left" then
-        local delta = pos[2] == 0 and -amount or amount
-        vim.cmd("vertical resize " .. (vim.api.nvim_win_get_width(win) + delta))
+    -- No neighbor on this axis: nothing to resize against
+    if not has_after and not has_before then
+        return
     end
 
-    if direction == "right" then
-        local delta = pos[2] == 0 and amount or -amount
-        vim.cmd("vertical resize " .. (vim.api.nvim_win_get_width(win) + delta))
+    local sign = (direction == "right" or direction == "down") and 1 or -1
+
+    -- Last window on this axis: its movable border is the leading one,
+    -- so the direction has to be flipped to move that border
+    if not has_after then
+        sign = -sign
     end
 
-    if direction == "up" then
-        local delta = pos[1] == 0 and -amount or amount
-        vim.cmd("vertical resize " .. (vim.api.nvim_win_get_height(win) + delta))
-    end
-
-    if direction == "down" then
-        local delta = pos[1] == 0 and amount or -amount
-        vim.cmd("vertical resize " .. (vim.api.nvim_win_get_height(win) + delta))
-    end
+    local prefix = horizontal and "vertical resize " or "resize "
+    vim.cmd(prefix .. (sign > 0 and "+" or "-") .. amount)
 end
 
 local directions = {
@@ -135,10 +146,50 @@ local directions = {
     Down = "down",
 }
 
+local arrow_keys = {
+    [vim.keycode("<Left>")] = "left",
+    [vim.keycode("<Right>")] = "right",
+    [vim.keycode("<Up>")] = "up",
+    [vim.keycode("<Down>")] = "down",
+}
+
+-- <Leader>{digits}<Arrow>, e.g. <Leader>12<Right>
+local function resize_with_typed_count(first_digit)
+    local digits = first_digit
+    while true do
+        vim.api.nvim_echo({ { "Resize count: " .. digits } }, false, {})
+        vim.cmd("redraw")
+
+        local ok, ch = pcall(vim.fn.getcharstr)
+        if not ok then
+            return
+        end
+
+        if ch:match("^%d$") then
+            digits = digits .. ch
+        else
+            local direction = arrow_keys[ch]
+            if direction then
+                resize_window(direction, tonumber(digits))
+            end
+            -- any other key (e.g. <Esc>) cancels
+            vim.cmd("echo ''")
+            return
+        end
+    end
+end
+
+for n = 1, 9 do
+    vim.keymap.set("n", "<Leader>" .. n, function()
+        resize_with_typed_count(tostring(n))
+    end, { desc = "Resize with count after leader" })
+end
+
+-- Count before the leader still works: 12<Leader><Right>
 for key, direction in pairs(directions) do
     vim.keymap.set("n", "<Leader><" .. key .. ">", function()
         resize_window(direction, vim.v.count1)
-    end, {desc = "Resize window " .. direction})
+    end, { desc = "Resize window " .. direction })
 end
 
 -- Maximizing focused screen
@@ -176,17 +227,34 @@ vim.keymap.set("n", "<leader>ev", function()
 end, { desc = "Edit nvim config" }
 )
 
--- TODO: Make a keybind to close the current one and leave the others
-
--- TODO: Make keybinds for tabs
+-- Tabs
 -- gt - Goes to the next tab
 -- gT - Goes to the previous tab
 -- {n}gt - Goes to the {n} tab
--- shortcuts to be made:
--- 1. create new tab
--- 2. close current tab
--- 3. close other tabs
+vim.keymap.set("n", "<Leader>tn", "<cmd>tabnew<CR>", {desc = "New tab"})
+vim.keymap.set("n", "<Leader>tc", "<cmd>tabclose<CR>", {desc = "Close current tab"})
+vim.keymap.set("n", "<Leader>to", "<cmd>tabonly<CR>", {desc = " Close other tabs"})
 
--- TODO: Make keybind for copen
+-- Center search
+vim.keymap.set("n", "n", "nzzzv", { desc = "Next match (centered)" })
+vim.keymap.set("n", "N", "Nzzzv", { desc = "Previous match (centered)" })
 
---vim.keymap.set("n", "<leader>p", '"0p', {noremap = true, silent = true})
+-- Also center on * and # (search word under cursor)
+vim.keymap.set("n", "*", "*zzzv", { desc = "Search word forward (centered)" })
+vim.keymap.set("n", "#", "#zzzv", { desc = "Search word backward (centered)" })
+
+-- Center after confirming a / or ? search
+vim.api.nvim_create_autocmd("CmdlineLeave", {
+    pattern = { "/", "?" },
+    callback = function()
+        -- Skip if the search was cancelled with <Esc>
+        if vim.v.event.abort then
+            return
+        end
+        -- Wait until the cursor has actually jumped to the match
+        vim.schedule(function()
+            vim.cmd("normal! zzzv")
+        end)
+    end,
+})
+
