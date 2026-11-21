@@ -22,6 +22,7 @@ return {
             ["<C-p>"] = "actions.preview",
             ["q"] = { "actions.close", mode = "n" },
             ["<C-l>"] = "actions.refresh",
+            ["<BS>"] = { "actions.parent", mode = "n" },
             ["-"] = { "actions.parent", mode = "n" },
             ["_"] = { "actions.open_cwd", mode = "n" },
             ["`"] = { "actions.cd", mode = "n" },

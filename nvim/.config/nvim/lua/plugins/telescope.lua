@@ -20,12 +20,30 @@ return {
 
             telescope.setup({
                 defaults = {
+                    -- Lua patterns, not globs: escape . and - with %
                     file_ignore_patterns = {
-                        ".git/.*",
-                        "node_modules/.*",
-                        "lazy-lock.json",
-                        "yarn.lock",
-                        ".*env/",
+                        "%.git/",
+                        "node_modules/",
+                        "lazy%-lock%.json",
+                        "yarn%.lock",
+                        "%.venv/",
+                        "venv/",
+                        ".cache",
+                        "%.cache",
+                        ".cargo",
+                        "%.cargo",
+                        ".eclipse",
+                        "%.eclipse",
+                        ".jdks",
+                        "%.jdks",
+                        ".docker",
+                        "%.docker",
+                        ".p2",
+                        "%.p2",
+                        ".thumbnail",
+                        "%.thumbnail",
+                        ".vscode",
+                        "%.vscode",
                     },
 
                     preview = {
@@ -46,8 +64,7 @@ return {
 
                 pickers = {
                     find_files = {
-                        hidden = true,
-                        no_ignore = true,
+                        hidden = true, -- show dotfiles, but still respect .gitignore
                     },
                 },
 
@@ -114,6 +131,8 @@ return {
                         "--hidden",
                         "--glob",
                         "!**/.git/*",
+                        "--glob",
+                        "!**/node_modules/*",
                         "--glob",
                         "*." .. ext,
                     },

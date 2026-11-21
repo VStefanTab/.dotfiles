@@ -1,8 +1,4 @@
--- Leader key
-vim.g.mapleader = " "
-
--- source init.lua without restarting nvim
--- :luafile % (NOTE: Maybe add a shortcut)
+--TODO: Create separate files for each functionality and require them here.
 
 -- diagnostic
 -- <Esc>f
@@ -23,16 +19,88 @@ vim.g.mapleader = " "
 -- :%s/search_word/replace_word/gc -> this is for confirmation
 
 -- Select the whole file
-vim.keymap.set("n", "<C-a>", "<cmd>keepjumps normal! ggVG<CR>", {desc = "Select all"})
+vim.keymap.set("n", "<C-a>", "<cmd>keepjumps normal! ggVG<CR>", { desc = "Select all" })
 
 -- Terminal Open
 vim.keymap.set("n", "TT", "<cmd>terminal<CR>", { desc = "Open terminal" })
 
 -- cd in current file direction
+-- Directory the navigator starts in: the current file's folder
+local function start_dir()
+    local name = vim.api.nvim_buf_get_name(0)
+
+    -- Oil buffers have an oil:// name, so ask Oil for the real directory
+    if vim.startswith(name, "oil://") then
+        local ok, oil = pcall(require, "oil")
+        local dir = ok and oil.get_current_dir()
+        if dir then
+            return vim.fs.normalize(dir)
+        end
+    end
+
+    if name ~= "" and vim.bo.buftype == "" then
+        return vim.fs.normalize(vim.fs.dirname(name))
+    end
+
+    return vim.fs.normalize(vim.fn.getcwd())
+end
+
+-- Subdirectory names of `path`, sorted
+local function list_subdirs(path)
+    local dirs = {}
+    for name, type in vim.fs.dir(path) do
+        local is_dir = type == "directory"
+        if type == "link" then
+            local stat = vim.uv.fs_stat(vim.fs.joinpath(path, name))
+            is_dir = stat ~= nil and stat.type == "directory"
+        end
+        if is_dir then
+            table.insert(dirs, name)
+        end
+    end
+    table.sort(dirs, function(a, b)
+        return a:lower() < b:lower()
+    end)
+    return dirs
+end
+
+local function navigate_lcd(path)
+    vim.cmd("redraw")
+    vim.api.nvim_echo({
+        { "lcd ",                                           "Question" },
+        { vim.fn.fnamemodify(path, ":~"),                   "Directory" },
+        { "   [BS] up  [/] subdirs  [CR] ok  [Esc] cancel", "Comment" },
+    }, false, {})
+
+    local ok, key = pcall(vim.fn.getcharstr)
+    if not ok then
+        return
+    end
+
+    if key == "\r" or key == "\n" then
+        vim.cmd("lcd " .. vim.fn.fnameescape(path))
+        vim.cmd("redraw")
+        print("lcd -> " .. vim.fn.getcwd())
+    elseif key == vim.keycode("<BS>") or key == "\8" or key == "\127" then
+        return navigate_lcd(vim.fs.dirname(path) or path)
+    elseif key == "/" then
+        local dirs = list_subdirs(path)
+        if #dirs == 0 then
+            vim.notify("No subdirectories in " .. path)
+            return navigate_lcd(path)
+        end
+        vim.ui.select(dirs, { prompt = "Enter directory:" }, function(choice)
+            navigate_lcd(choice and vim.fs.joinpath(path, choice) or path)
+        end)
+    else
+        vim.cmd("redraw")
+        vim.cmd("echo ''")
+    end
+end
+
 vim.keymap.set("n", "<Leader>cd", function()
-    vim.cmd("lcd %:p:h")
-    print(vim.fn.getcwd())
-end, { desc = "lcd to current file's directory" })
+    navigate_lcd(start_dir())
+end, { desc = "lcd with interactive directory navigation" })
 
 -- Terminal Open In Horizontal Split
 vim.keymap.set("n", "T|", "<cmd>split | terminal<CR>", { desc = "Open terminal in Horizontal Split" })
@@ -111,8 +179,6 @@ vim.o.equalalways = true
 vim.keymap.set("n", "<Leader>=", "<C-w>=", { noremap = true, silent = true }) -- Equalize
 
 -- Resize the current split window
--- TODO: Meke left and right work only for vertical and down up only for
--- vertical. Also make the amount work.
 local function resize_window(direction, count)
     local amount = count * 6
     local horizontal = direction == "left" or direction == "right"
@@ -231,9 +297,9 @@ end, { desc = "Edit nvim config" }
 -- gt - Goes to the next tab
 -- gT - Goes to the previous tab
 -- {n}gt - Goes to the {n} tab
-vim.keymap.set("n", "<Leader>tn", "<cmd>tabnew<CR>", {desc = "New tab"})
-vim.keymap.set("n", "<Leader>tc", "<cmd>tabclose<CR>", {desc = "Close current tab"})
-vim.keymap.set("n", "<Leader>to", "<cmd>tabonly<CR>", {desc = " Close other tabs"})
+vim.keymap.set("n", "<Leader>tn", "<cmd>tabnew<CR>", { desc = "New tab" })
+vim.keymap.set("n", "<Leader>tc", "<cmd>tabclose<CR>", { desc = "Close current tab" })
+vim.keymap.set("n", "<Leader>to", "<cmd>tabonly<CR>", { desc = " Close other tabs" })
 
 -- Center search
 vim.keymap.set("n", "n", "nzzzv", { desc = "Next match (centered)" })
@@ -257,4 +323,390 @@ vim.api.nvim_create_autocmd("CmdlineLeave", {
         end)
     end,
 })
+
+-- Disable completion suggestions
+vim.keymap.set({ "n", "i" }, "<A-c>", function()
+    vim.g.completion_enabled = not vim.g.completion_enabled
+    if not vim.g.completion_enabled then
+        require("cmp").close()
+    end
+    print("Completion: " .. (vim.g.completion_enabled and "on" or "off"))
+end, { desc = "Toggle completion" })
+
+-- Get a list of the commands
+vim.keymap.set("n", "<Leader>?", function()
+    -- mode key (as used by the API) -> subtitle
+    local modes = {
+        { "n", "Normal" },
+        { "i", "Insert" },
+        { "x", "Visual" },
+        { "t", "Terminal" },
+    }
+
+    -- Load every lazy plugin first so their mappings exist
+    -- (comment this out if it's too slow or has side effects)
+    pcall(function()
+        local Config = require("lazy.core.config")
+        require("lazy").load({ plugins = vim.tbl_keys(Config.plugins) })
+    end)
+
+    local leader = vim.g.mapleader or "\\"
+    local function pretty(lhs)
+        lhs = lhs:gsub("^<Space>", " ")
+        lhs = lhs:gsub("^" .. vim.pesc(leader), "<Leader>")
+        return lhs
+    end
+
+    -- canonical form of a key sequence, so "<leader>fa" == " fa"
+    local function canon(lhs)
+        return vim.fn.keytrans(vim.keycode(lhs)):lower()
+    end
+
+    local function norm(p)
+        if p:sub(1, 1) == "~" then
+            p = vim.fn.expand(p)
+        end
+        return vim.fs.normalize(p):lower()
+    end
+    local runtime = norm(vim.env.VIMRUNTIME)
+    local lazy_root = norm(vim.fn.stdpath("data") .. "/lazy") .. "/"
+    local config_root = norm(vim.fn.stdpath("config") .. "/lua/plugins") .. "/"
+    local current_buf = vim.api.nvim_get_current_buf()
+
+    -- 1. Where was each mapping defined? (from :verbose <mode>map)
+    local sources = {}
+    for _, mode in ipairs(modes) do
+        local out = vim.fn.execute("verbose " .. mode[1] .. "map")
+        local key
+        for line in vim.gsplit(out, "\n", { plain = true }) do
+            local src = line:match("^%s+Last set from (.+)$")
+            if src then
+                if key and not sources[key] then
+                    sources[key] = src:match("^(.-) line %d+$") or src
+                end
+            else
+                local lhs = line:match("^%a?%s+(%S+)")
+                if lhs then
+                    local flags = line:match("^%a?%s+%S+%s+([%*&@]+)%s")
+                    key = mode[1]
+                        .. ":"
+                        .. canon(lhs)
+                        .. ((flags and flags:find("@")) and "@b" or "")
+                else
+                    key = nil
+                end
+            end
+        end
+    end
+
+    local function source_path(m)
+        if m.bufnr_ == nil or m.bufnr_ == current_buf then
+            local p = sources[m.mode_ .. ":" .. canon(m.lhs) .. (m.bufnr_ and "@b" or "")]
+            if p then
+                return norm(p)
+            end
+        end
+        if m.callback then
+            local src = debug.getinfo(m.callback, "S").source
+            if src:sub(1, 1) == "@" then
+                return norm(src:sub(2))
+            end
+        end
+        return ""
+    end
+
+    -- 2. Which plugin owns each `keys = {}` entry from your specs?
+    local key_owner = {}
+    local module_plugins = {} -- "plugins.oil" -> { "oil.nvim" }
+    local ok, Config = pcall(require, "lazy.core.config")
+    if ok then
+        for name, plugin in pairs(Config.plugins) do
+            local mod = plugin._ and plugin._.module
+            if mod then
+                module_plugins[mod] = module_plugins[mod] or {}
+                table.insert(module_plugins[mod], name)
+            end
+            local handlers = plugin._ and plugin._.handlers
+            for _, k in pairs(handlers and handlers.keys or {}) do
+                local lhs = k.lhs or k[1]
+                if lhs then
+                    local kmodes = k.mode or "n"
+                    if type(kmodes) == "string" then
+                        kmodes = { kmodes }
+                    end
+                    for _, km in ipairs(kmodes) do
+                        key_owner[km .. ":" .. canon(lhs)] = name
+                        -- "v" in a spec means visual (and select) mode
+                        if km == "v" then
+                            key_owner["x:" .. canon(lhs)] = name
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local function config_plugin_name(path)
+        if not vim.startswith(path, config_root) then
+            return nil
+        end
+        local rel = path:sub(#config_root + 1):gsub("%.lua$", "")
+        local found = module_plugins["plugins." .. rel:gsub("/", ".")]
+        if found and #found == 1 then
+            return found[1]
+        end
+        return rel
+    end
+
+    -- 3. Collect mappings: global + every loaded buffer, for each mode
+    local all = {}
+    for _, mode in ipairs(modes) do
+        for _, m in ipairs(vim.api.nvim_get_keymap(mode[1])) do
+            m.mode_ = mode[1]
+            table.insert(all, m)
+        end
+        for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+            if vim.api.nvim_buf_is_loaded(buf) then
+                for _, m in ipairs(vim.api.nvim_buf_get_keymap(buf, mode[1])) do
+                    m.mode_ = mode[1]
+                    m.bufnr_ = buf
+                    table.insert(all, m)
+                end
+            end
+        end
+    end
+
+    -- 4. Sort them into sections, each split by mode
+    local function new_bucket()
+        local b = {}
+        for _, mode in ipairs(modes) do
+            b[mode[1]] = {}
+        end
+        return b
+    end
+
+    local user, default, plugins = new_bucket(), new_bucket(), {}
+    local seen = {}
+    local function add_plugin(name, entry)
+        plugins[name] = plugins[name] or new_bucket()
+        table.insert(plugins[name][entry.mode], entry)
+    end
+
+    for _, m in ipairs(all) do
+        if not m.lhs:find("^<Plug>") then
+            local path = source_path(m)
+
+            -- the same buffer-local mapping exists in every Oil/LSP buffer
+            local id = table.concat({
+                m.mode_,
+                canon(m.lhs),
+                path,
+                m.bufnr_ and "b" or "g",
+                m.desc or m.rhs or "",
+            }, "|")
+
+            if not seen[id] then
+                seen[id] = true
+                local entry = {
+                    mode = m.mode_,
+                    lhs = pretty(m.lhs),
+                    text = m.desc or m.rhs or "",
+                    buffer = m.bufnr_ ~= nil,
+                }
+                local owner = key_owner[m.mode_ .. ":" .. canon(m.lhs)]
+                    or config_plugin_name(path)
+                local lazy_name = path:sub(#lazy_root + 1):match("^([^/]+)")
+
+                if vim.startswith(path, runtime) or vim.startswith(path, "vim/") then
+                    table.insert(default[m.mode_], entry)
+                elseif owner then
+                    add_plugin(owner, entry)
+                elseif vim.startswith(path, lazy_root) and lazy_name ~= "lazy.nvim" then
+                    add_plugin(lazy_name, entry)
+                else
+                    table.insert(user[m.mode_], entry)
+                end
+            end
+        end
+    end
+
+    -- 4b. Plugin defaults that are not real Vim mappings: read the plugins' configs
+    local function add_static(plugin, pmodes, lhs, text)
+        if type(pmodes) == "string" then
+            pmodes = { pmodes }
+        end
+        lhs = (lhs:gsub("^<[Ss][Pp][Aa][Cc][Ee]>", "<Space>"))
+        local shown = pretty(lhs)
+        for _, md in ipairs(pmodes or { "n" }) do
+            if md == "v" then
+                md = "x"
+            end
+            if user[md] then -- only the modes we list (n, i, x, t)
+                plugins[plugin] = plugins[plugin] or new_bucket()
+                local list = plugins[plugin][md]
+                local dup = false
+                for _, e in ipairs(list) do
+                    if e.lhs == shown then
+                        dup = true
+                        break
+                    end
+                end
+                if not dup then
+                    table.insert(list, { mode = md, lhs = shown, text = text, buffer = true })
+                end
+            end
+        end
+    end
+
+    -- readable text for an action: string, { "action", desc = "..." }, function
+    local function action_text(v)
+        if type(v) == "string" then
+            return v
+        end
+        if type(v) == "table" then
+            return v.desc or (type(v[1]) == "string" and v[1]) or "<action>"
+        end
+        return "<function>"
+    end
+
+    -- Oil: resolved keymaps (defaults + yours)
+    pcall(function()
+        for lhs, spec in pairs(require("oil.config").keymaps) do
+            if spec then
+                add_static(
+                    "oil.nvim",
+                    type(spec) == "table" and spec.mode or "n",
+                    lhs,
+                    action_text(spec)
+                )
+            end
+        end
+    end)
+
+    -- neo-tree: window mappings (defaults + yours)
+    pcall(function()
+        local cfg = require("neo-tree").config
+        local sets = {
+            cfg.window and cfg.window.mappings,
+            cfg.filesystem and cfg.filesystem.window and cfg.filesystem.window.mappings,
+        }
+        for _, set in ipairs(sets) do
+            for lhs, spec in pairs(set or {}) do
+                if spec and spec ~= "none" then
+                    add_static("neo-tree.nvim", "n", lhs, action_text(spec))
+                end
+            end
+        end
+    end)
+
+    -- Telescope: picker prompt mappings (defaults + yours)
+    pcall(function()
+        local actions = require("telescope.actions")
+        local function action_name(v)
+            if type(v) == "string" then
+                return v
+            end
+            for name, a in pairs(actions) do
+                if a == v then
+                    return name
+                end
+            end
+            return "<action>"
+        end
+        local sets = {
+            require("telescope.mappings").default_mappings,
+            require("telescope.config").values.mappings,
+        }
+        for _, set in ipairs(sets) do
+            for md, keys in pairs(set or {}) do
+                for lhs, v in pairs(keys) do
+                    if v then
+                        add_static("telescope.nvim", md, lhs, action_name(v) .. "  (picker)")
+                    end
+                end
+            end
+        end
+    end)
+
+    -- nvim-cmp: keys from the active config
+    pcall(function()
+        local known = {
+            ["<C-n>"] = "select next item",
+            ["<C-p>"] = "select previous item",
+            ["<Down>"] = "select next item",
+            ["<Up>"] = "select previous item",
+            ["<C-y>"] = "confirm",
+            ["<C-e>"] = "abort",
+            ["<C-Space>"] = "open completion menu",
+            ["<C-b>"] = "scroll docs up",
+            ["<C-f>"] = "scroll docs down",
+            ["<CR>"] = "confirm",
+            ["<Tab>"] = "next item / snippet jump",
+            ["<S-Tab>"] = "previous item / snippet jump",
+        }
+        for lhs in pairs(require("cmp").get_config().mapping or {}) do
+            add_static("nvim-cmp", { "i" }, lhs, known[lhs] or "cmp mapping")
+        end
+    end)
+
+    -- 5. Build the buffer text
+    local lines = {}
+    local function add_title(title, char)
+        table.insert(lines, title)
+        table.insert(lines, string.rep(char, #title))
+    end
+
+    -- prints a bucket: one "<name> - <mode>" subtitle per mode with mappings
+    local function add_bucket(name, bucket)
+        local any = false
+        for _, mode in ipairs(modes) do
+            local entries = bucket[mode[1]]
+            if #entries > 0 then
+                any = true
+                table.sort(entries, function(a, b)
+                    return a.lhs < b.lhs
+                end)
+                add_title(name .. " - " .. mode[2], "-")
+                for _, e in ipairs(entries) do
+                    table.insert(
+                        lines,
+                        string.format(
+                            "  %-24s %s%s",
+                            e.lhs,
+                            e.text,
+                            e.buffer and "  [buffer]" or ""
+                        )
+                    )
+                end
+                table.insert(lines, "")
+            end
+        end
+        if not any then
+            table.insert(lines, "  (none)")
+            table.insert(lines, "")
+        end
+    end
+
+    add_title("User Added", "=")
+    table.insert(lines, "")
+    add_bucket("User Added", user)
+
+    add_title("Default", "=")
+    table.insert(lines, "")
+    add_bucket("Default", default)
+
+    add_title("Plugin Shortcuts", "=")
+    table.insert(lines, "")
+    local names = vim.tbl_keys(plugins)
+    table.sort(names)
+    for _, name in ipairs(names) do
+        add_bucket(name, plugins[name])
+    end
+
+    vim.cmd("new")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+    vim.bo.buftype = "nofile"
+    vim.bo.bufhidden = "wipe"
+    vim.bo.modifiable = false
+end, { desc = "List mappings (normal, insert, visual, terminal)" })
 

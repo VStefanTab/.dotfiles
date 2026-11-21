@@ -1,3 +1,6 @@
+-- Leader key
+vim.g.mapleader = " "
+
 vim.opt.tabstop = 4
 vim.opt.shiftwidth = 4
 vim.opt.softtabstop = 4
@@ -56,3 +59,15 @@ vim.opt.writebackup = false
 vim.opt.swapfile = false
 vim.opt.autowrite = false
 vim.opt.autoread = true
+
+-- Disable autocommenting on the next line
+vim.api.nvim_create_autocmd("FileType", {
+    callback = function()
+        vim.opt_local.formatoptions:remove({ "r", "o" })
+    end,
+    desc = "Don't continue comments on new lines",
+})
+
+-- Completion suggestions
+vim.g.completion_enabled = false
+
