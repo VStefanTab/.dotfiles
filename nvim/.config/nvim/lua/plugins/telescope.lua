@@ -22,6 +22,7 @@ return {
                 defaults = {
                     -- Lua patterns, not globs: escape . and - with %
                     file_ignore_patterns = {
+                        ".git/",
                         "%.git/",
                         "node_modules/",
                         "lazy%-lock%.json",

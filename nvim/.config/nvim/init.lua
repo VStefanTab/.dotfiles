@@ -36,7 +36,6 @@ require("lazy").setup({
         lazy = false, -- plugins load at startup unless they say otherwise
         version = false, -- always use the latest commit
     },
-    install = { colorscheme = { "tokyonight", "habamax" } },
     checker = {
         enabled = true,
         notify = false, -- check for updates quietly; see them in :Lazy

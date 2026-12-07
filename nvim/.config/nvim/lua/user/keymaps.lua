@@ -18,6 +18,8 @@
 -- :%s/search_word/replace_word/g
 -- :%s/search_word/replace_word/gc -> this is for confirmation
 
+-- TODO: Apply macro to every line
+
 -- Select the whole file
 vim.keymap.set("n", "<C-a>", "<cmd>keepjumps normal! ggVG<CR>", { desc = "Select all" })
 
@@ -45,57 +47,171 @@ local function start_dir()
     return vim.fs.normalize(vim.fn.getcwd())
 end
 
--- Subdirectory names of `path`, sorted
-local function list_subdirs(path)
-    local dirs = {}
+-- Entries of `path`: directories first, then files, each sorted case-insensitively
+local function list_entries(path)
+    local entries = {}
     for name, type in vim.fs.dir(path) do
         local is_dir = type == "directory"
         if type == "link" then
             local stat = vim.uv.fs_stat(vim.fs.joinpath(path, name))
             is_dir = stat ~= nil and stat.type == "directory"
         end
-        if is_dir then
-            table.insert(dirs, name)
-        end
+        table.insert(entries, { name = name, is_dir = is_dir })
     end
-    table.sort(dirs, function(a, b)
-        return a:lower() < b:lower()
+    table.sort(entries, function(a, b)
+        if a.is_dir ~= b.is_dir then
+            return a.is_dir
+        end
+        return a.name:lower() < b.name:lower()
     end)
-    return dirs
+    return entries
 end
 
-local function navigate_lcd(path)
-    vim.cmd("redraw")
-    vim.api.nvim_echo({
-        { "lcd ",                                           "Question" },
-        { vim.fn.fnamemodify(path, ":~"),                   "Directory" },
-        { "   [BS] up  [/] subdirs  [CR] ok  [Esc] cancel", "Comment" },
-    }, false, {})
+local ns = vim.api.nvim_create_namespace("lcd_navigator")
 
-    local ok, key = pcall(vim.fn.getcharstr)
-    if not ok then
-        return
-    end
+local function navigate_lcd(start)
+    local path, entries = start, {}
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.bo[buf].bufhidden = "wipe"
+    vim.bo[buf].modifiable = false
+    local win
 
-    if key == "\r" or key == "\n" then
-        vim.cmd("lcd " .. vim.fn.fnameescape(path))
-        vim.cmd("redraw")
-        print("lcd -> " .. vim.fn.getcwd())
-    elseif key == vim.keycode("<BS>") or key == "\8" or key == "\127" then
-        return navigate_lcd(vim.fs.dirname(path) or path)
-    elseif key == "/" then
-        local dirs = list_subdirs(path)
-        if #dirs == 0 then
-            vim.notify("No subdirectories in " .. path)
-            return navigate_lcd(path)
+    local function close()
+        if win and vim.api.nvim_win_is_valid(win) then
+            vim.api.nvim_win_close(win, true)
         end
-        vim.ui.select(dirs, { prompt = "Enter directory:" }, function(choice)
-            navigate_lcd(choice and vim.fs.joinpath(path, choice) or path)
-        end)
-    else
-        vim.cmd("redraw")
-        vim.cmd("echo ''")
+        win = nil
     end
+
+    -- Show `path`; optionally put the cursor on the entry called `select_name`
+    local function show(p, select_name)
+        local ok, res = pcall(list_entries, p)
+        if not ok then
+            vim.notify("Cannot read " .. p, vim.log.levels.WARN)
+            return
+        end
+        path, entries = p, res
+
+        local lines = {}
+        for _, e in ipairs(entries) do
+            lines[#lines + 1] = " " .. e.name .. (e.is_dir and "/" or "")
+        end
+        if #lines == 0 then
+            lines[1] = " (empty)"
+        end
+
+        vim.bo[buf].modifiable = true
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+        vim.bo[buf].modifiable = false
+
+        vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+        for i, e in ipairs(entries) do
+            vim.api.nvim_buf_set_extmark(buf, ns, i - 1, 0, {
+                end_col = #lines[i],
+                hl_group = e.is_dir and "Directory" or "Comment",
+            })
+        end
+
+        local max_h = math.max(3, math.floor(vim.o.lines * 0.3))
+        local height = math.min(#lines, max_h)
+        local status = vim.o.laststatus > 0 and 1 or 0
+        local cfg = {
+            relative = "editor",
+            style = "minimal",
+            border = "rounded",
+            width = math.max(vim.o.columns - 2, 10),
+            height = height,
+            row = math.max(vim.o.lines - vim.o.cmdheight - status - height - 2, 0),
+            col = 0,
+            title = { { " lcd " .. vim.fn.fnamemodify(p, ":~") .. " ", "Title" } },
+            title_pos = "left",
+            footer = { { "| j/k move | l enter | e edit | h up | CR ok | q/Esc cancel |", "Comment" } },
+            footer_pos = "left",
+        }
+
+        if win and vim.api.nvim_win_is_valid(win) then
+            vim.api.nvim_win_set_config(win, cfg)
+        else
+            win = vim.api.nvim_open_win(buf, true, cfg)
+            vim.wo[win].cursorline = true
+            vim.wo[win].wrap = false
+            vim.wo[win].scrolloff = 2
+            vim.wo[win].winhighlight = "NormalFloat:Normal,CursorLine:PmenuSel"
+        end
+
+        local row = 1
+        if select_name then
+            for i, e in ipairs(entries) do
+                if e.name == select_name then
+                    row = i
+                    break
+                end
+            end
+        end
+        vim.api.nvim_win_set_cursor(win, { row, 0 })
+        vim.cmd("redraw")
+    end
+
+    local function current_entry()
+        local row = vim.api.nvim_win_get_cursor(win)[1]
+        return entries[row]
+    end
+
+    local function enter()
+        local e = current_entry()
+        if e and e.is_dir then
+            show(vim.fs.joinpath(path, e.name))
+        end
+    end
+
+    local function up()
+        local parent = vim.fs.dirname(path)
+        if parent and parent ~= path then
+            show(parent, vim.fs.basename(path))
+        end
+    end
+
+    local function accept()
+        local target = path
+        close()
+        vim.cmd("lcd " .. vim.fn.fnameescape(target))
+        print("lcd -> " .. vim.fn.getcwd())
+    end
+
+    local function edit_entry()
+        local e = current_entry()
+        if not e then
+            return
+        end
+        local target = vim.fs.joinpath(path, e.name)
+        close()
+        vim.cmd("edit " .. vim.fn.fnameescape(target))
+    end
+
+    local function map(keys, fn)
+        for _, k in ipairs(type(keys) == "table" and keys or { keys }) do
+            vim.keymap.set("n", k, fn, { buffer = buf, nowait = true, silent = true })
+        end
+    end
+
+    map({ "l", "<Right>", "<Tab>" }, enter)
+    map({ "h", "<Left>", "<BS>" }, up)
+    map({ "<CR>" }, accept)
+    map({ "q", "<Esc>" }, close)
+    map({ "<C-n>" }, "j")
+    map({ "<C-p>" }, "k")
+    map({ "e" }, edit_entry)
+
+    -- Close if focus is lost for any reason
+    vim.api.nvim_create_autocmd("WinLeave", {
+        buffer = buf,
+        once = true,
+        callback = function()
+            vim.schedule(close)
+        end,
+    })
+
+    show(path)
 end
 
 vim.keymap.set("n", "<Leader>cd", function()
